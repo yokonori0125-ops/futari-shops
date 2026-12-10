@@ -1141,6 +1141,7 @@ function normShop(s) {
     gPhoto: safeUrl(s.gPhoto || ''),               // Google に投稿された写真（1枚目）
     gPhotoBy: String(s.gPhotoBy || '').slice(0, 100), // 写真の撮影者名（Google の規約で表示が必要）
     gPhotoByUri: safeUrl(s.gPhotoByUri || ''),
+    gPhotoAt: Number(s.gPhotoAt) || 0,             // 写真だけを取りに行った日時（写真のない連携済みのお店の再取得用）
     gLinkAt: Number(s.gLinkAt) === -1 ? -1 : Math.max(0, Number(s.gLinkAt) || 0), // 自動で Google を探した日時（-1 は連携を外したので探さない）
     createdAt: Number(s.createdAt) || now,
     updatedAt: Number(s.updatedAt) || now,
@@ -1405,6 +1406,7 @@ function enterSpace(id) {
     backfillImages();
     refreshGoogleInfo();
     linkUnlinkedShops();
+    fillMissingPhotos();
   }, onErr));
   showApp();
 }
@@ -1879,12 +1881,14 @@ function hoursStatus(s, now = new Date()) {
 }
 // Google の写真（1枚目）の表示用URLと撮影者
 function googlePhoto(photos) {
-  const p = photos?.[0];
-  if (!p) return { gPhoto: '', gPhotoBy: '', gPhotoByUri: '' };
-  let url = '';
-  try { url = p.getURI ? p.getURI({ maxWidth: 800 }) : (p.getUrl ? p.getUrl({ maxWidth: 800 }) : ''); } catch (e) { console.warn(e); }
-  const a = p.authorAttributions?.[0] || {};
-  return { gPhoto: safeUrl(url), gPhotoBy: a.displayName || '', gPhotoByUri: safeUrl(a.uri || '') };
+  for (const p of (photos || []).slice(0, 3)) {
+    let url = '';
+    try { url = p.getURI ? p.getURI({ maxWidth: 800 }) : (p.getUrl ? p.getUrl({ maxWidth: 800 }) : ''); } catch (e) { console.warn('photo url failed', e); }
+    if (!safeUrl(url)) continue;
+    const a = p.authorAttributions?.[0] || {};
+    return { gPhoto: safeUrl(url), gPhotoBy: a.displayName || '', gPhotoByUri: safeUrl(a.uri || '') };
+  }
+  return { gPhoto: '', gPhotoBy: '', gPhotoByUri: '' };
 }
 // カードの写真：Google の写真があればそれ（撮影者名を表示）、なければ取得済みの食べログの画像
 function cardImageHTML(s, { plain = false } = {}) {
@@ -3059,7 +3063,7 @@ async function retryGooglePhoto(shopId) {
     const d = await placeDetails({ id: s.placeId });
     if (d.gPhoto === s.gPhoto) {
       // 取り直しても同じURLで読めない：開くたびに問い合わせが続かないよう、写真をいったん外す（30日ごとの取り直しで再び試す）
-      if (navigator.onLine) await fb.updateDoc(fb.doc(shopsCol(), s.id), { gPhoto: '', gPhotoBy: '', gPhotoByUri: '' });
+      if (navigator.onLine) await fb.updateDoc(fb.doc(shopsCol(), s.id), { gPhoto: '', gPhotoBy: '', gPhotoByUri: '', gPhotoAt: Date.now() });
       return;
     }
     // 保存すると一覧が描き直され、新しい写真が表示される（ほかのメンバーの画面にも反映）
@@ -3135,7 +3139,20 @@ async function placeDetails({ pred, id }) {
   catch (e) { noteGoogleError(e); throw e; }
   placesSession = null;
   noteGoogleOk();
-  return placeData(place, id);
+  const d = placeData(place, id);
+  // 候補（検索欄）から取ったお店の写真は、検索の利用と切り離して取り直す（候補経由の写真URLが保存後に使えない・空のことがあるため）
+  if (pred && d.placeId) {
+    try { Object.assign(d, (p => p.gPhoto ? p : {})(await placePhoto(d.placeId))); }
+    catch (e) { console.warn('photo fetch failed', e); }
+  }
+  return d;
+}
+// 写真だけを取得する（Place Details の photos のみ）
+async function placePhoto(placeId) {
+  const lib = await placesLib();
+  const place = new lib.Place({ id: placeId, requestedLanguage: 'ja' });
+  await place.fetchFields({ fields: ['photos'] });
+  return googlePhoto(place.photos);
 }
 const placePos = place => {
   const loc = place.location, num = v => (typeof v === 'function' ? v.call(loc) : v);
@@ -3168,7 +3185,7 @@ async function refreshGoogleInfo() {
       gRefreshCount++;
       try {
         const d = await placeDetails({ id: s.placeId });
-        const upd = { gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt, gPhoto: d.gPhoto, gPhotoBy: d.gPhotoBy, gPhotoByUri: d.gPhotoByUri };
+        const upd = { gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt, gPhoto: d.gPhoto, gPhotoBy: d.gPhotoBy, gPhotoByUri: d.gPhotoByUri, gPhotoAt: Date.now() };
         const cur = db.shops.find(x => x.id === s.id);
         if (cur && cur.genresFrom !== 'g:' + s.placeId) {
           upd.genresFrom = 'g:' + s.placeId;
@@ -3334,6 +3351,34 @@ async function linkUnlinkedShops({ manual = false } = {}) {
     if (!manual && !gStopped && gLinkCount < G_LINK_PER_SESSION && linkCandidates().length) setTimeout(() => linkUnlinkedShops(), 0);
     if (manual) toast(gDiag.err ? `Google で探せませんでした（${gDiag.err.code}）` : `${done}件を探し、${found}件を Google と連携しました`);
     if (ui.tab === 'settings') renderGoogleStatus();
+  }
+}
+
+/* ---- 連携済みなのに写真がないお店（検索欄から登録したお店など）の写真を取りに行く ---- */
+const G_PHOTO_PER_SESSION = 10;
+const G_PHOTO_RETRY_AFTER = 7 * 24 * 60 * 60 * 1000; // 写真が見つからなかったお店は7日後にもう一度
+let gPhotoFilling = false, gPhotoCount = 0;
+const needsRefresh = x => x.placeId && (Date.now() - x.gAt > G_TTL || x.genresFrom !== 'g:' + x.placeId);
+// 30日ごとの取り直しの対象は、そちらで写真も取るので除く
+const missingPhotos = () => db.shops.filter(x => x.placeId && !x.gPhoto && Date.now() - x.gPhotoAt > G_PHOTO_RETRY_AFTER && !needsRefresh(x));
+async function fillMissingPhotos() {
+  if (gPhotoFilling || gStopped || !hasGoogleKey() || !session.spaceId || !navigator.onLine) return;
+  gPhotoFilling = true;
+  try {
+    for (const s of missingPhotos()) {
+      if (gPhotoCount >= G_PHOTO_PER_SESSION || !session.spaceId) break;
+      gPhotoCount++;
+      let ph;
+      try { ph = await placePhoto(s.placeId); noteGoogleOk(); }
+      catch (e) { noteGoogleError(e); gStopped = true; break; }
+      const cur = db.shops.find(x => x.id === s.id);
+      if (!cur || cur.placeId !== s.placeId || cur.gPhoto) continue;
+      try { await fb.updateDoc(fb.doc(shopsCol(), s.id), { ...ph, gPhotoAt: Date.now() }); }
+      catch (e) { console.warn('photo write failed', e); gStopped = true; break; }
+    }
+  } finally {
+    gPhotoFilling = false;
+    if (!gStopped && gPhotoCount < G_PHOTO_PER_SESSION && missingPhotos().length) setTimeout(() => fillMissingPhotos(), 0);
   }
 }
 
@@ -3739,7 +3784,7 @@ document.addEventListener('click', async e => {
     }
     case 'geocode': runGeocode(); break;
     case 'pick-place': pickPlace(+a.dataset.i); break;
-    case 'g-link-now': gStopped = false; gDiag.err = null; gDiag.toasted = false; renderGoogleStatus(); linkUnlinkedShops({ manual: true }).then(() => refreshGoogleInfo()); break;
+    case 'g-link-now': gStopped = false; gDiag.err = null; gDiag.toasted = false; renderGoogleStatus(); linkUnlinkedShops({ manual: true }).then(() => { refreshGoogleInfo(); fillMissingPhotos(); }); break;
     case 'unlink-place': form.place = null; renderPlaceField(); toast('Google との連携を外しました（保存すると反映されます）'); break;
     case 'remove-image': form.image = ''; form.imageFrom = tabelogTop($('#fTabelog').value) || ''; form.imageHidden = true; form.imageState = ''; renderImagePreview(); break;
     case 'emo-search': {
