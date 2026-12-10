@@ -686,6 +686,9 @@
   .gate-loading { padding: 16px 0; }
 
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  .g-status { margin-top: 12px; display: grid; gap: 8px; font-size: .9rem; }
+  .g-status .g-err { border-left: 4px solid var(--danger, #c0392b); padding: 8px 10px; background: var(--surface-2, rgba(0,0,0,.04)); border-radius: 6px; }
+  .g-status .g-err b { display: block; }
 </style>
 </head>
 <body>
@@ -855,8 +858,9 @@
           <li>「認証情報」でAPIキーを作成</li>
           <li>キーの制限で「ウェブサイト」を選び、<code>https://yokonori0125-ops.github.io/*</code> だけを許可</li>
         </ol>
-        キーを入れた端末では、お店の追加画面で「Google で探す」が使え、Google の評価・営業時間も取得できます。取得した評価・営業時間はリストに保存されるので、キーを入れていないメンバーにも表示されます。キーはこの端末にのみ保存されます。
+        キーを入れた端末では、お店の追加画面で「Google で探す」が使え、Google の写真・評価・営業時間も取得できます。Google と連携していない登録済みのお店は、店名・エリア・位置から自動で探して連携します。取得した情報はリストに保存されるので、キーを入れていないメンバーにも表示されます。キーはこの端末にのみ保存されます。
       </div>
+      <div id="gStatus" class="g-status" aria-live="polite"></div>
     </div>
 
     <div class="panel">
@@ -1137,6 +1141,7 @@ function normShop(s) {
     gPhoto: safeUrl(s.gPhoto || ''),               // Google に投稿された写真（1枚目）
     gPhotoBy: String(s.gPhotoBy || '').slice(0, 100), // 写真の撮影者名（Google の規約で表示が必要）
     gPhotoByUri: safeUrl(s.gPhotoByUri || ''),
+    gLinkAt: Number(s.gLinkAt) === -1 ? -1 : Math.max(0, Number(s.gLinkAt) || 0), // 自動で Google を探した日時（-1 は連携を外したので探さない）
     createdAt: Number(s.createdAt) || now,
     updatedAt: Number(s.updatedAt) || now,
   };
@@ -1399,6 +1404,7 @@ function enterSpace(id) {
     render();
     backfillImages();
     refreshGoogleInfo();
+    linkUnlinkedShops();
   }, onErr));
   showApp();
 }
@@ -2060,6 +2066,7 @@ function renderSettings() {
   const migrated = lsGet(`futari-migrated-${session.spaceId}`);
   $('#legacyBox').hidden = !legacy.shops.length || !!migrated;
   $('#legacyCount').textContent = legacy.shops.length;
+  renderGoogleStatus();
   // 食べログ情報の自動取得が止まっているときは、エラーコードを表示
   const st = $('#tabelogStatus');
   let lastErr = null;
@@ -2182,6 +2189,7 @@ let gmAuthFailed = false;
 let gmLoading = null;
 window.gm_authFailure = () => {
   gmAuthFailed = true;
+  noteGoogleError(new Error('InvalidKeyMapError'), true);
   toast('Google マップのAPIキーが無効です。OpenStreetMap で表示します');
   if (MapView.kind === 'google') MapView.fallbackToLeaflet();
 };
@@ -2464,7 +2472,9 @@ $('#placeQuery').addEventListener('input', () => {
     } catch (e) {
       if (seq !== placeSeq) return;
       console.warn(e);
-      $('#placeResults').innerHTML = `<li class="muted small">Google から取得できませんでした（${esc(e?.message || 'エラー')}）。Google Cloud で Places API (New) が有効か、キーの制限を確認してください。</li>`;
+      noteGoogleError(e, true);
+      const r = googleErrorInfo(e);
+      $('#placeResults').innerHTML = `<li class="muted small">${esc(r.code)}：${esc(r.title)} ${esc(r.fix)}</li>`;
     }
   }, 300);
 });
@@ -3093,11 +3103,11 @@ function googleCategories(d) {
 }
 const hasGoogleKey = () => !!getGmKey() && !gmAuthFailed;
 async function placesLib() {
-  if (!hasGoogleKey()) return null;
-  try {
-    await loadGoogle(getGmKey());
-    return google.maps.importLibrary ? await google.maps.importLibrary('places') : google.maps.places;
-  } catch (e) { console.warn('places unavailable', e); return null; }
+  if (!getGmKey()) throw new Error('NoApiKey');
+  if (gmAuthFailed) throw new Error('InvalidKeyMapError');
+  try { await loadGoogle(getGmKey()); }
+  catch (e) { gmLoading = null; throw new Error(`GoogleLoadFailed: ${e?.message || ''}`); } // 次の操作でもう一度読み込めるように
+  return google.maps.importLibrary ? await google.maps.importLibrary('places') : google.maps.places;
 }
 let placesSession = null; // 候補検索〜詳細取得を1回の利用としてまとめる（料金の区分のため）
 async function suggestPlaces(input, near) {
@@ -3121,14 +3131,23 @@ async function placeDetails({ pred, id }) {
   const lib = await placesLib();
   if (!lib?.Place) throw new Error('Places API を読み込めませんでした');
   const place = pred?.toPlace ? pred.toPlace() : new lib.Place({ id, requestedLanguage: 'ja' });
-  await place.fetchFields({ fields: G_FIELDS });
+  try { await place.fetchFields({ fields: G_FIELDS }); }
+  catch (e) { noteGoogleError(e); throw e; }
   placesSession = null;
+  noteGoogleOk();
+  return placeData(place, id);
+}
+const placePos = place => {
   const loc = place.location, num = v => (typeof v === 'function' ? v.call(loc) : v);
+  return loc ? { lat: num(loc.lat), lng: num(loc.lng) } : { lat: null, lng: null };
+};
+function placeData(place, id = '') {
+  const { lat, lng } = placePos(place);
   const h = place.regularOpeningHours;
   const pt = x => x ? { d: x.day, h: x.hour, m: x.minute } : null;
   return {
     placeId: place.id || id || '', name: place.displayName || '', address: place.formattedAddress || '',
-    lat: loc ? num(loc.lat) : null, lng: loc ? num(loc.lng) : null, gmap: place.googleMapsURI || '',
+    lat, lng, gmap: place.googleMapsURI || '',
     area: areaFromComponents(place.addressComponents || []),
     gRating: place.rating ?? null, gRatingCount: place.userRatingCount ?? 0,
     gHours: h ? normHours({ periods: (h.periods || []).map(p => ({ o: pt(p.open), c: pt(p.close) })), text: h.weekdayDescriptions || [] }) : null,
@@ -3140,7 +3159,7 @@ async function placeDetails({ pred, id }) {
 // 連携済みのお店の評価・営業時間を、30日ごとに取り直す（キーを入れた端末で、1回の起動につき最大10件）
 let gRefreshing = false, gRefreshCount = 0;
 async function refreshGoogleInfo() {
-  if (gRefreshing || !hasGoogleKey() || !session.spaceId) return;
+  if (gRefreshing || gStopped || !hasGoogleKey() || !session.spaceId || !navigator.onLine) return;
   gRefreshing = true;
   try {
     // 30日経ったお店と、Google の種類からまだジャンルを付けていないお店（既存のお店に1回だけ）
@@ -3161,9 +3180,161 @@ async function refreshGoogleInfo() {
           }
         }
         await fb.updateDoc(fb.doc(shopsCol(), s.id), upd);
-      } catch (e) { console.warn('google refresh stopped', e); break; } // 失敗が続いて料金や上限を使わないよう、この起動中は止める
+      } catch (e) { console.warn('google refresh stopped', e); noteGoogleError(e); gStopped = true; break; } // 失敗が続いて料金や上限を使わないよう、この起動中は止める
     }
-  } finally { gRefreshing = false; }
+  } finally {
+    gRefreshing = false;
+    if (!gStopped && gRefreshCount < G_REFRESH_PER_SESSION && db.shops.some(x => x.placeId && (Date.now() - x.gAt > G_TTL || x.genresFrom !== 'g:' + x.placeId))) setTimeout(() => refreshGoogleInfo(), 0);
+  }
+}
+
+/* ---- Google の状態（設定画面に表示）とエラーの原因 ---- */
+let gStopped = false;            // エラーが出たら、この起動中は自動の取得を止める
+const gDiag = { err: null, toasted: false, busy: '' };
+function googleErrorInfo(e) {
+  const m = String(e?.message || e?.code || e || '');
+  const t = [
+    [/NoApiKey/, 'G-00', 'APIキーが設定されていません。', 'この端末の設定に Google Maps の APIキーを入れてください。'],
+    [/has not been used|is disabled|SERVICE_DISABLED|not enabled|ApiNotActivated/i, 'G-01', 'Places API (New) が有効になっていません。', 'Google Cloud の「APIとサービス」→「ライブラリ」で「Places API (New)」を有効にしてください（旧版の「Places API」とは別物です）。有効にしてから反映まで数分かかることがあります。'],
+    [/referer|referrer|RefererNotAllowed/i, 'G-02', 'APIキーのウェブサイト制限で拒否されました。', 'キーの「ウェブサイトの制限」に https://yokonori0125-ops.github.io/* を追加してください。'],
+    [/API_KEY_SERVICE_BLOCKED|ApiTargetBlocked|not authorized to use this|blocked/i, 'G-03', 'APIキーの「APIの制限」で Places API (New) が許可されていません。', 'キーの「APIの制限」で「Places API (New)」にもチェックを入れてください。'],
+    [/billing|Billing/, 'G-04', 'お支払い情報が登録されていません。', 'Google Cloud の「お支払い」でプロジェクトに請求先アカウントを設定してください。'],
+    [/quota|RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT|rate/i, 'G-05', '利用の上限に達しました。', 'Google Cloud の「割り当て」を確認するか、時間をおいてもう一度開いてください。'],
+    [/InvalidKey|API_KEY_INVALID|API key not valid|INVALID_ARGUMENT.*key/i, 'G-06', 'APIキーが無効です。', 'キーをコピーし直して、設定に入れ直してください。'],
+    [/GoogleLoadFailed|timeout|Failed to fetch|NetworkError|network/i, 'G-07', 'Google に接続できませんでした。', '通信状況を確認してください。広告ブロッカーが Google マップを止めている場合もあります。'],
+  ].find(([re]) => re.test(m));
+  const [, code, title, fix] = t || [null, 'G-99', 'Google から取得できませんでした。', ''];
+  return { code, title, fix, raw: m.slice(0, 300) };
+}
+function noteGoogleError(e, quiet = false) {
+  gDiag.err = { ...googleErrorInfo(e), at: Date.now() };
+  console.warn('google error', gDiag.err.code, e);
+  if (!quiet && !gDiag.toasted) { gDiag.toasted = true; toast(`Google から取得できませんでした（${gDiag.err.code}）。設定の「Google マップ連携」で原因を確認できます`); }
+  if (ui.tab === 'settings') renderGoogleStatus();
+}
+function noteGoogleOk() { if (gDiag.err && gDiag.err.code !== 'G-06') { gDiag.err = null; if (ui.tab === 'settings') renderGoogleStatus(); } }
+function renderGoogleStatus() {
+  const el = $('#gStatus');
+  if (!el) return;
+  const all = db.shops, linked = all.filter(x => x.placeId), photo = linked.filter(x => x.gPhoto);
+  const waiting = linkCandidates(true);
+  const notFound = all.filter(x => !x.placeId && x.gLinkAt > 0).length, off = all.filter(x => !x.placeId && x.gLinkAt === -1).length;
+  const key = !!getGmKey();
+  const lines = [];
+  lines.push(`<div>APIキー（この端末）: <b>${key ? (gmAuthFailed ? '無効' : '設定済み') : '未設定'}</b>${key ? '' : ' — 未設定の端末では Google から取得しません。キーを入れた端末で一度アプリを開くと、取得した写真・評価がメンバー全員に表示されます。'}</div>`);
+  lines.push(`<div>Google と連携しているお店: <b>${linked.length}</b> / ${all.length}件（写真あり ${photo.length}件）${notFound ? `・見つからなかったお店 ${notFound}件` : ''}${off ? `・連携を外したお店 ${off}件` : ''}</div>`);
+  if (gDiag.busy) lines.push(`<div class="muted">${esc(gDiag.busy)}</div>`);
+  if (gDiag.err) {
+    const r = gDiag.err;
+    lines.push(`<div class="g-err" role="alert"><b>${esc(r.code)}：${esc(r.title)}</b>${r.fix ? `<span>${esc(r.fix)}</span>` : ''}${r.raw && r.code !== 'G-00' ? `<div class="small muted">詳細: ${esc(r.raw)}</div>` : ''}</div>`);
+  }
+  if (key && !gmAuthFailed && (waiting.length || gStopped)) {
+    lines.push(`<div><button class="btn sm" data-action="g-link-now" ${gDiag.busy ? 'disabled' : ''}>${waiting.length ? `未連携のお店（${waiting.length}件）を Google で探す` : 'もう一度試す'}</button></div>`);
+  }
+  el.innerHTML = lines.join('');
+}
+
+/* ---- 連携していない登録済みのお店を、店名・エリア・位置から Google で探して連携する ---- */
+const G_LINK_PER_SESSION = 20;   // 自動で探すのは1回の起動につき最大20件
+const G_LINK_MANUAL_MAX = 60;    // ボタンで探すときの上限
+let gLinking = false, gLinkCount = 0;
+// all=true: 見つからなかったお店も含める（ボタンから探すとき）
+function linkCandidates(all = false) {
+  return db.shops.filter(x => !x.placeId && x.gLinkAt !== -1 && (all || Date.now() - x.gLinkAt > G_TTL));
+}
+const coreName = t => normJa(t).replace(/[\s\u3000・･\-‐－—―~〜「」『』()（）\[\]【】!！?？&＆'’"”.,，、。:：/／]/g, '');
+function nameSim(a, b) {
+  const A = coreName(a), B = coreName(b);
+  if (!A || !B) return 0;
+  if (A === B) return 1;
+  if (Math.min(A.length, B.length) >= 2 && (A.includes(B) || B.includes(A))) return 0.75;
+  const bg = x => { const m = new Map(); for (let i = 0; i < x.length - 1; i++) { const k = x.slice(i, i + 2); m.set(k, (m.get(k) || 0) + 1); } return m; };
+  const ma = bg(A), mb = bg(B);
+  let common = 0;
+  for (const [k, n] of ma) common += Math.min(n, mb.get(k) || 0);
+  const tot = Math.max(1, A.length - 1) + Math.max(1, B.length - 1);
+  return 2 * common / tot;
+}
+function meters(a, b) {
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+// 候補の中から同じお店と判断できるものを選ぶ（判断できなければ null）
+function pickSamePlace(s, places) {
+  const pieces = String(s.area || '').split(/[\s・、,／/]+/).map(x => normJa(x).replace(/(区|市|町|駅|周辺|エリア)$/, '')).filter(x => x.length >= 2);
+  let best = null;
+  for (const p of places) {
+    const sim = nameSim(s.name, p.displayName || '');
+    const pos = placePos(p);
+    const dist = hasPos(s) && pos.lat != null ? meters(s, pos) : null;
+    const addr = normJa(p.formattedAddress || '');
+    const areaOk = pieces.some(x => addr.includes(x));
+    const ok = (sim >= 0.8 && (dist == null ? (areaOk || !s.area) : dist <= 3000))
+      || (sim >= 0.5 && (dist != null ? dist <= 500 || (areaOk && dist <= 3000) : areaOk));
+    if (!ok) continue;
+    if (!best || sim > best.sim || (sim === best.sim && (dist ?? 1e9) < (best.dist ?? 1e9))) best = { p, sim, dist };
+  }
+  return best?.p || null;
+}
+async function searchSamePlace(s) {
+  const lib = await placesLib();
+  if (!lib?.Place?.searchByText) throw new Error('Places API を読み込めませんでした');
+  const req = { textQuery: [s.name, s.area].filter(Boolean).join(' '), fields: G_FIELDS, language: 'ja', region: 'jp', maxResultCount: 5 };
+  const c = hasPos(s) ? { lat: s.lat, lng: s.lng } : shopsCenter();
+  if (c) req.locationBias = { center: c, radius: hasPos(s) ? 3000 : 30000 };
+  let res;
+  try { res = await lib.Place.searchByText(req); }
+  catch (e) { noteGoogleError(e); throw e; }
+  noteGoogleOk();
+  const p = pickSamePlace(s, res?.places || []);
+  return p ? placeData(p) : null;
+}
+async function linkUnlinkedShops({ manual = false } = {}) {
+  if (gLinking || !hasGoogleKey() || !session.spaceId || !navigator.onLine) return;
+  if (!manual && (gStopped || gLinkCount >= G_LINK_PER_SESSION)) return;
+  const list = linkCandidates(manual).slice(0, manual ? G_LINK_MANUAL_MAX : G_LINK_PER_SESSION - gLinkCount);
+  if (!list.length) return;
+  gLinking = true;
+  let found = 0, done = 0;
+  const show = () => { gDiag.busy = `Google で探しています… ${done} / ${list.length}件`; if (ui.tab === 'settings') renderGoogleStatus(); };
+  try {
+    for (const s0 of list) {
+      if (!session.spaceId) break;
+      const s = db.shops.find(x => x.id === s0.id);
+      if (!s || s.placeId || s.gLinkAt === -1) { done++; continue; }
+      show();
+      if (!manual) gLinkCount++;
+      let d;
+      try { d = await searchSamePlace(s); }
+      catch (e) { console.warn('google link stopped', e); gStopped = true; break; }
+      done++;
+      const upd = { gLinkAt: Date.now() };
+      if (d?.placeId) {
+        found++;
+        Object.assign(upd, { placeId: d.placeId, gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt, gPhoto: d.gPhoto, gPhotoBy: d.gPhotoBy, gPhotoByUri: d.gPhotoByUri, genresFrom: 'g:' + d.placeId });
+        if (!hasPos(s) && d.lat != null && d.lng != null && validPos(d.lat, d.lng)) Object.assign(upd, { lat: d.lat, lng: d.lng });
+        if (!s.gmap && d.gmap) upd.gmap = normUrl(d.gmap);
+        if (!s.area && d.area) upd.area = d.area;
+        const picks = mapTabelogGenres(googleCategories(d)).filter(g => !s.genres.includes(g));
+        if (picks.length) {
+          upd.genres = fb.arrayUnion(...picks); // 追加だけ（手動で付けたタグは消さない）
+          const add = picks.filter(g => !db.genres.includes(g));
+          if (add.length) { db.genres = [...db.genres, ...add]; writeMasters(); }
+        }
+      }
+      try { await fb.updateDoc(fb.doc(shopsCol(), s.id), upd); }
+      catch (e) { console.warn('google link write failed', e); gStopped = true; break; }
+    }
+  } finally {
+    gLinking = false;
+    gDiag.busy = '';
+    // 探している間に届いたお店（読み込みの途中で増えた分など）も続けて探す
+    if (!manual && !gStopped && gLinkCount < G_LINK_PER_SESSION && linkCandidates().length) setTimeout(() => linkUnlinkedShops(), 0);
+    if (manual) toast(gDiag.err ? `Google で探せませんでした（${gDiag.err.code}）` : `${done}件を探し、${found}件を Google と連携しました`);
+    if (ui.tab === 'settings') renderGoogleStatus();
+  }
 }
 
 async function geocode(q) {
@@ -3239,6 +3410,8 @@ $('#shopForm').addEventListener('submit', e => {
     gPhoto: form.place?.gPhoto || '',
     gPhotoBy: form.place?.gPhotoBy || '',
     gPhotoByUri: form.place?.gPhotoByUri || '',
+    // 連携を外して保存したお店は、自動で探し直さない
+    gLinkAt: !form.place?.placeId && prev?.placeId ? -1 : (prev?.gLinkAt ?? 0),
     createdAt: prev?.createdAt || Date.now(),
     updatedAt: Date.now(),
   });
@@ -3566,6 +3739,7 @@ document.addEventListener('click', async e => {
     }
     case 'geocode': runGeocode(); break;
     case 'pick-place': pickPlace(+a.dataset.i); break;
+    case 'g-link-now': gStopped = false; gDiag.err = null; gDiag.toasted = false; renderGoogleStatus(); linkUnlinkedShops({ manual: true }).then(() => refreshGoogleInfo()); break;
     case 'unlink-place': form.place = null; renderPlaceField(); toast('Google との連携を外しました（保存すると反映されます）'); break;
     case 'remove-image': form.image = ''; form.imageFrom = tabelogTop($('#fTabelog').value) || ''; form.imageHidden = true; form.imageState = ''; renderImagePreview(); break;
     case 'emo-search': {
