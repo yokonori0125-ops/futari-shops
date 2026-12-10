@@ -417,6 +417,26 @@
   .img-preview img { width: 120px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; background: var(--surface-2); flex-shrink: 0; }
   .img-preview .grow { flex: 1; display: grid; gap: 6px; justify-items: start; }
   .img-preview .ok-note { color: var(--ok-ink); }
+  /* Google で探す・営業時間 */
+  .place-results { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+  .place-results:empty { display: none; }
+  .place-results button {
+    width: 100%; min-height: 48px; text-align: left; border: 1.5px solid var(--border); background: var(--surface); border-radius: 10px;
+    padding: 8px 12px; cursor: pointer; display: grid; gap: 2px; color: var(--text); font-size: 15px;
+  }
+  .place-results button:hover, .place-results button:focus-visible { border-color: var(--navy); }
+  .place-linked { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); font-size: 14px; }
+  .place-linked .grow { flex: 1; display: grid; gap: 4px; }
+  .hours { font-size: 13px; font-weight: 700; color: var(--muted); }
+  .hours.open { color: var(--ok-ink); }
+  .hours.closed { color: var(--danger); }
+  .hours-line, .hours-week { margin-top: 2px; }
+  .hours-week summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; min-height: 28px; }
+  .hours-week summary::-webkit-details-marker { display: none; }
+  .hours-week summary::after { content: "▾"; font-size: 11px; color: var(--muted); }
+  .hours-week[open] summary::after { content: "▴"; }
+  .hours-week ul { list-style: none; margin: 4px 0 0; padding: 0; font-size: 13px; color: var(--muted); display: grid; gap: 1px; }
+  .hours-week li.today { color: var(--text); font-weight: 700; }
   .img-preview .diag { font-size: 12.5px; }
   .err-box { display: grid; gap: 8px; justify-items: start; width: 100%; }
   .err-box .err-head { color: var(--danger); font-weight: 700; }
@@ -751,6 +771,7 @@
         <option value="area">エリア順</option>
         <option value="want">行きたいを優先</option>
         <option value="rating">食べログ評価が高い順</option>
+        <option value="grating">Google評価が高い順</option>
       </select>
       </div>
     </div>
@@ -827,11 +848,11 @@
       <div class="note">
         キーの取得手順（Google Cloud Console）:
         <ol>
-          <li>プロジェクトを作成し、<b>Maps JavaScript API</b> と <b>Geocoding API</b> を有効化</li>
+          <li>プロジェクトを作成し、<b>Maps JavaScript API</b>・<b>Places API (New)</b>・<b>Geocoding API</b> を有効化（お支払い情報の登録が必要）</li>
           <li>「認証情報」でAPIキーを作成</li>
           <li>キーの制限で「ウェブサイト」を選び、<code>https://yokonori0125-ops.github.io/*</code> だけを許可</li>
         </ol>
-        キーはこの端末にのみ保存されます（相手の端末では相手が設定します）。
+        キーを入れた端末では、お店の追加画面で「Google で探す」が使え、Google の評価・営業時間も取得できます。取得した評価・営業時間はリストに保存されるので、キーを入れていないメンバーにも表示されます。キーはこの端末にのみ保存されます。
       </div>
     </div>
 
@@ -883,6 +904,13 @@
       <button type="button" class="icon-btn" data-action="close-shop" aria-label="閉じる"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div class="dlg-body">
+      <div class="field" id="placeField">
+        <label for="placeQuery">Google で探す</label>
+        <input type="search" id="placeQuery" placeholder="店名やエリアを入力（例: 叙々苑 恵比寿）" autocomplete="off" enterkeyhint="search" aria-controls="placeResults">
+        <ul class="place-results" id="placeResults" role="listbox" aria-label="Google の候補"></ul>
+        <div class="place-linked" id="placeLinked" hidden></div>
+        <div class="help" id="placeHint"></div>
+      </div>
       <div class="field">
         <label for="fGmap">Google マップのリンク</label>
         <input type="url" id="fGmap" placeholder="https://www.google.com/maps/place/..." autocomplete="off" inputmode="url">
@@ -1096,6 +1124,13 @@ function normShop(s) {
     imageHidden: !!s.imageHidden,                  // 「画像を表示しない」を選んだか
     genresFrom: String(s.genresFrom || ''),        // 食べログのカテゴリを自動でタグ付けしたリンク（1回だけ行う判定用）
     infoV: Number(s.infoV) || 0,                   // 食べログ情報の取得方式の版（不具合で空になったデータの修復判定用）
+    // Google の場所（Places API）と連携したときの情報
+    placeId: String(s.placeId || ''),
+    gRating: (n => n >= 1 && n <= 5 ? Math.round(n * 10) / 10 : null)(Number(s.gRating)),
+    gRatingCount: Math.max(0, Math.floor(Number(s.gRatingCount) || 0)),
+    gHours: normHours(s.gHours),                   // { periods: [{ o: {d,h,m}, c: {d,h,m}|null }], text: [曜日ごとの表記] }
+    gStatus: String(s.gStatus || ''),              // OPERATIONAL / CLOSED_TEMPORARILY / CLOSED_PERMANENTLY
+    gAt: Number(s.gAt) || 0,
     createdAt: Number(s.createdAt) || now,
     updatedAt: Number(s.updatedAt) || now,
   };
@@ -1357,6 +1392,7 @@ function enterSpace(id) {
     session.loaded = true;
     render();
     backfillImages();
+    refreshGoogleInfo();
   }, onErr));
   showApp();
 }
@@ -1704,6 +1740,7 @@ function sorted(list) {
     area: (a, b) => ja(a.area || '￿', b.area || '￿') || ja(a.name, b.name),
     want: (a, b) => (a.visited - b.visited) || (b.createdAt - a.createdAt),
     rating: (a, b) => ((b.rating ?? 0) - (a.rating ?? 0)) || (b.createdAt - a.createdAt),
+    grating: (a, b) => ((b.gRating ?? 0) - (a.gRating ?? 0)) || ((b.gRatingCount || 0) - (a.gRatingCount || 0)) || (b.createdAt - a.createdAt),
   }[ui.sort] || ((a, b) => b.createdAt - a.createdAt);
   // 気分で検索しているときは、気分に近い順
   if (ui.emotionSearch) return [...list].sort((a, b) => (ui.emoScores.get(b.id)?.score || 0) - (ui.emoScores.get(a.id)?.score || 0) || by(a, b));
@@ -1793,6 +1830,56 @@ function linksHTML(s) {
   if (s.insta) out.push(a(s.insta, 'Instagram'));
   return out.join('');
 }
+/* ---- Google の評価・営業時間の表示 ---- */
+function normHours(h) {
+  if (!h || typeof h !== 'object') return null;
+  const pt = x => x && Number.isInteger(+x.d) && +x.d >= 0 && +x.d <= 6 ? { d: +x.d, h: Math.min(23, Math.max(0, +x.h || 0)), m: Math.min(59, Math.max(0, +x.m || 0)) } : null;
+  const periods = (Array.isArray(h.periods) ? h.periods : []).map(p => ({ o: pt(p?.o), c: pt(p?.c) })).filter(p => p.o);
+  const text = (Array.isArray(h.text) ? h.text : []).map(String).slice(0, 7);
+  return periods.length || text.length ? { periods, text } : null;
+}
+// 日本時間の曜日（0=日曜）・時・分
+function tokyoNow(now = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tokyo', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+    .formatToParts(now).map(p => [p.type, p.value]));
+  return { d: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday), h: +parts.hour % 24, m: +parts.minute };
+}
+// 保存した営業時間から、今が営業中かを計算する（Google への問い合わせは不要）
+function hoursStatus(s, now = new Date()) {
+  if (s.gStatus === 'CLOSED_PERMANENTLY') return { cls: 'closed', text: '閉業' };
+  if (s.gStatus === 'CLOSED_TEMPORARILY') return { cls: 'closed', text: '臨時休業中' };
+  const ps = s.gHours?.periods || [];
+  if (!ps.length) return null;
+  if (ps.some(p => !p.c && p.o.d === 0 && p.o.h === 0 && p.o.m === 0)) return { cls: 'open', text: '24時間営業' };
+  const W = 7 * 1440, t = tokyoNow(now), cur = t.d * 1440 + t.h * 60 + t.m;
+  const at = p => p.d * 1440 + p.h * 60 + p.m, hm = p => `${p.h}:${String(p.m).padStart(2, '0')}`;
+  for (const p of ps) {
+    if (!p.c) continue;
+    const st = at(p.o); let en = at(p.c);
+    if (en <= st) en += W;
+    if ((cur >= st && cur < en) || (cur + W >= st && cur + W < en)) return { cls: 'open', text: `営業中・${hm(p.c)}まで` };
+  }
+  let next = null;
+  for (const p of ps) { let diff = at(p.o) - cur; if (diff <= 0) diff += W; if (!next || diff < next.diff) next = { diff, p }; }
+  const days = Math.floor((t.h * 60 + t.m + next.diff) / 1440);
+  const when = days === 0 ? '本日' : days === 1 ? '明日' : `${'日月火水木金土'[next.p.o.d]}曜`;
+  return { cls: 'shut', text: `営業時間外・${when} ${hm(next.p.o)}から` };
+}
+function googleRatingHTML(s) {
+  if (!s.placeId || s.gRating == null) return '';
+  const r = s.gRating.toFixed(1);
+  return `<div class="rating" role="img" aria-label="Googleの評価 ${r}（${s.gRatingCount}件）"><span class="stars" style="--p:${(s.gRating / 5 * 100).toFixed(1)}%" aria-hidden="true">★★★★★</span><b aria-hidden="true">${r}</b><span class="src" aria-hidden="true">Google（${s.gRatingCount.toLocaleString()}件）</span></div>`;
+}
+function hoursHTML(s) {
+  if (!s.placeId) return '';
+  const st = hoursStatus(s);
+  const text = s.gHours?.text || [];
+  if (!st && !text.length) return '';
+  const label = `<span class="hours ${st?.cls || ''}">${esc(st?.text || '営業時間')}</span>`;
+  if (!text.length) return `<div class="hours-line">${label}</div>`;
+  const today = (tokyoNow().d + 6) % 7; // Google の曜日別表記は月曜始まり
+  return `<details class="hours-week"><summary>${label}</summary><ul>${text.map((x, i) => `<li${i === today ? ' class="today"' : ''}>${esc(x)}</li>`).join('')}</ul></details>`;
+}
 function ratingHTML(s) {
   if (!s.tabelog || s.rating == null) return '';
   const r = s.rating.toFixed(2);
@@ -1805,7 +1892,7 @@ function selectCardHTML(s) {
   return `<article class="card selectable${on ? ' selected' : ''}" data-select-id="${esc(s.id)}" role="checkbox" aria-checked="${on}" tabindex="0">
     <span class="check-ind" aria-hidden="true"></span>
     ${s.image ? `<div class="card-img"><img class="shop-img" src="${esc(s.image)}" alt="" loading="lazy" referrerpolicy="no-referrer"></div>` : ''}
-    <div><h3>${esc(s.name)}</h3>${ratingHTML(s)}<div class="area">${esc(s.area || NO_AREA)}${s.visited ? '・行った' : ''}</div></div>
+    <div><h3>${esc(s.name)}</h3>${ratingHTML(s)}${googleRatingHTML(s)}<div class="area">${esc(s.area || NO_AREA)}${s.visited ? '・行った' : ''}</div></div>
     ${tags ? `<div class="tags">${tags}</div>` : ''}
     ${emotionsHTML(s)}
   </article>`;
@@ -1828,8 +1915,9 @@ function cardHTML(s, opts = {}) {
     <div class="card-head">
       <div>
         <h3><button type="button" class="name-btn" data-edit="${esc(s.id)}" aria-label="${esc(s.name)}を編集">${esc(s.name)}<svg class="i pen" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button></h3>
-        ${ratingHTML(s)}
+        ${ratingHTML(s)}${googleRatingHTML(s)}
         <div class="area">${esc(s.area || NO_AREA)}${by ? `<span class="by">・${esc(by)}が追加</span>` : ''}</div>
+        ${hoursHTML(s)}
       </div>
       <button class="visit${s.visited ? ' on' : ''}" data-action="toggle-visited" data-id="${esc(s.id)}" aria-pressed="${s.visited}" aria-label="${s.visited ? '行った（押すと行きたいに戻す）' : '行きたい（押すと行ったにする）'}">${s.visited ? '✓ 行った' : '行きたい'}</button>
     </div>
@@ -2311,6 +2399,72 @@ function setCoordHint(text, cls = '') {
 }
 const DEFAULT_COORD_HINT = 'Google マップのリンクに座標が含まれていれば自動で入ります。下の検索か、Google マップで地点を右クリックしてコピーした座標の貼り付けでも設定できます。';
 
+/* ---- 追加・編集画面の「Google で探す」 ---- */
+let placeTimer, placeSeq = 0, placeSuggestions = [];
+// 検索の目安にする位置（登録済みのお店の中心）
+function shopsCenter() {
+  const ps = db.shops.filter(hasPos);
+  if (!ps.length) return null;
+  return { lat: ps.reduce((a, x) => a + x.lat, 0) / ps.length, lng: ps.reduce((a, x) => a + x.lng, 0) / ps.length };
+}
+function renderPlaceField() {
+  const ok = hasGoogleKey();
+  $('#placeQuery').hidden = !ok;
+  if (!ok) { $('#placeResults').innerHTML = ''; }
+  $('#placeHint').innerHTML = ok
+    ? (form.place ? '' : '候補から選ぶと、店名・位置・エリア・Google マップのリンク・評価・営業時間が入ります。')
+    : '設定（右上の歯車）で Google Maps の APIキーを入れると、店名で探して登録できます。';
+  const pl = form.place;
+  $('#placeLinked').hidden = !pl;
+  $('#placeLinked').innerHTML = pl ? `<div class="grow"><b>Google と連携中</b>${pl.gRating != null ? `<span class="rating"><span class="stars" style="--p:${(pl.gRating / 5 * 100).toFixed(1)}%" aria-hidden="true">★★★★★</span><b>${pl.gRating.toFixed(1)}</b><span class="src">Google（${(pl.gRatingCount || 0).toLocaleString()}件）</span></span>` : ''}${(() => { const st = hoursStatus(pl); return st ? `<span class="hours ${st.cls}">${esc(st.text)}</span>` : ''; })()}</div>
+    <button type="button" class="btn sm" data-action="unlink-place">連携を外す</button>` : '';
+}
+$('#placeQuery').addEventListener('input', () => {
+  clearTimeout(placeTimer);
+  const q = $('#placeQuery').value.trim();
+  if (q.length < 2) { $('#placeResults').innerHTML = ''; placeSuggestions = []; return; }
+  placeTimer = setTimeout(async () => {
+    const seq = ++placeSeq;
+    $('#placeResults').innerHTML = '<li class="muted small">探しています…</li>';
+    try {
+      const list = await suggestPlaces(q, shopsCenter());
+      if (seq !== placeSeq) return;
+      placeSuggestions = list;
+      $('#placeResults').innerHTML = list.length
+        ? list.map((x, i) => `<li><button type="button" role="option" data-action="pick-place" data-i="${i}"><b>${esc(x.main)}</b><span class="muted small">${esc(x.sub)}</span></button></li>`).join('')
+        : '<li class="muted small">見つかりませんでした。エリア名を足すと見つかりやすくなります。</li>';
+    } catch (e) {
+      if (seq !== placeSeq) return;
+      console.warn(e);
+      $('#placeResults').innerHTML = `<li class="muted small">Google から取得できませんでした（${esc(e?.message || 'エラー')}）。Google Cloud で Places API (New) が有効か、キーの制限を確認してください。</li>`;
+    }
+  }, 300);
+});
+async function pickPlace(i) {
+  const x = placeSuggestions[i];
+  if (!x) return;
+  $('#placeResults').innerHTML = '<li class="muted small">お店の情報を取得しています…</li>';
+  let d;
+  try { d = await placeDetails({ pred: x.pred, id: x.id }); }
+  catch (e) {
+    console.warn(e);
+    $('#placeResults').innerHTML = `<li class="muted small">お店の情報を取得できませんでした（${esc(e?.message || 'エラー')}）。</li>`;
+    return;
+  }
+  $('#placeResults').innerHTML = '';
+  $('#placeQuery').value = '';
+  placeSuggestions = [];
+  // 店名・エリア・リンクは空のときだけ入れる（自分で入力した内容は上書きしない）。位置は Google の位置にする
+  if (!$('#fName').value.trim() && d.name) $('#fName').value = d.name;
+  if (!$('#fAreaInput').value.trim() && d.area) $('#fAreaInput').value = d.area;
+  if (!$('#fGmap').value.trim() && d.gmap) $('#fGmap').value = d.gmap;
+  if (d.lat != null && d.lng != null) { $('#fCoords').value = fmtPos(d); form.posAuto = false; setCoordHint(`Google の位置を設定しました：${d.address}`, 'ok'); }
+  syncGeoQuery();
+  form.place = { placeId: d.placeId, gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt };
+  renderPlaceField();
+  toast(`「${d.name}」の情報を入れました`);
+}
+
 function openShopForm(id = null) {
   editingId = id;
   const s = id ? db.shops.find(x => x.id === id) : null;
@@ -2326,6 +2480,10 @@ function openShopForm(id = null) {
   form.ratingFrom = s?.ratingFrom || '';
   form.ratingAt = s?.ratingAt || 0;
   form.imageHidden = !!s?.imageHidden;
+  form.place = s?.placeId ? { placeId: s.placeId, gRating: s.gRating, gRatingCount: s.gRatingCount, gHours: s.gHours, gStatus: s.gStatus, gAt: s.gAt } : null;
+  $('#placeQuery').value = '';
+  $('#placeResults').innerHTML = '';
+  renderPlaceField();
   form.genresApplied = false;
   form.pending = null;
   form.autoGenres = new Set();
@@ -2841,6 +2999,74 @@ document.addEventListener('error', e => {
   if (e.target instanceof HTMLImageElement && e.target.classList.contains('shop-img')) e.target.closest('.card-img')?.remove();
 }, true);
 
+/* =========================================================
+   Google の場所（Places API (New)）：店名で探して登録・評価と営業時間の取得
+   キーを入れた端末だけが Google に問い合わせ、結果はリストに保存してメンバー全員に表示する
+   ========================================================= */
+const G_TTL = 30 * 24 * 60 * 60 * 1000;   // 評価・営業時間の取り直しは30日ごと
+const G_REFRESH_PER_SESSION = 10;          // 1回の起動で取り直すのは最大10件（料金を抑えるため）
+const G_FIELDS = ['id', 'displayName', 'location', 'formattedAddress', 'googleMapsURI', 'addressComponents', 'rating', 'userRatingCount', 'regularOpeningHours', 'businessStatus'];
+const hasGoogleKey = () => !!getGmKey() && !gmAuthFailed;
+async function placesLib() {
+  if (!hasGoogleKey()) return null;
+  try {
+    await loadGoogle(getGmKey());
+    return google.maps.importLibrary ? await google.maps.importLibrary('places') : google.maps.places;
+  } catch (e) { console.warn('places unavailable', e); return null; }
+}
+let placesSession = null; // 候補検索〜詳細取得を1回の利用としてまとめる（料金の区分のため）
+async function suggestPlaces(input, near) {
+  const lib = await placesLib();
+  if (!lib?.AutocompleteSuggestion) throw new Error('Places API を読み込めませんでした');
+  placesSession ||= new lib.AutocompleteSessionToken();
+  const req = { input, sessionToken: placesSession, language: 'ja', region: 'jp' };
+  if (near) req.locationBias = { center: near, radius: 30000 };
+  const { suggestions } = await lib.AutocompleteSuggestion.fetchAutocompleteSuggestions(req);
+  return (suggestions || []).map(x => x.placePrediction).filter(Boolean).slice(0, 6)
+    .map(p => ({ id: p.placeId, main: p.mainText?.text || p.text?.text || '', sub: p.secondaryText?.text || '', pred: p }));
+}
+// 住所の部品から、エリア（区・市）を取り出す
+function areaFromComponents(cs = []) {
+  const get = t => (cs.find(c => c.types?.includes(t)) || {}).longText || '';
+  const loc = get('locality'), sub = get('sublocality_level_1');
+  if (loc.endsWith('市') && sub.endsWith('区')) return loc + sub; // 例: 大阪市北区
+  return loc || get('administrative_area_level_2') || get('administrative_area_level_1');
+}
+async function placeDetails({ pred, id }) {
+  const lib = await placesLib();
+  if (!lib?.Place) throw new Error('Places API を読み込めませんでした');
+  const place = pred?.toPlace ? pred.toPlace() : new lib.Place({ id, requestedLanguage: 'ja' });
+  await place.fetchFields({ fields: G_FIELDS });
+  placesSession = null;
+  const loc = place.location, num = v => (typeof v === 'function' ? v.call(loc) : v);
+  const h = place.regularOpeningHours;
+  const pt = x => x ? { d: x.day, h: x.hour, m: x.minute } : null;
+  return {
+    placeId: place.id || id || '', name: place.displayName || '', address: place.formattedAddress || '',
+    lat: loc ? num(loc.lat) : null, lng: loc ? num(loc.lng) : null, gmap: place.googleMapsURI || '',
+    area: areaFromComponents(place.addressComponents || []),
+    gRating: place.rating ?? null, gRatingCount: place.userRatingCount ?? 0,
+    gHours: h ? normHours({ periods: (h.periods || []).map(p => ({ o: pt(p.open), c: pt(p.close) })), text: h.weekdayDescriptions || [] }) : null,
+    gStatus: place.businessStatus || '', gAt: Date.now(),
+  };
+}
+// 連携済みのお店の評価・営業時間を、30日ごとに取り直す（キーを入れた端末で、1回の起動につき最大10件）
+let gRefreshing = false, gRefreshCount = 0;
+async function refreshGoogleInfo() {
+  if (gRefreshing || !hasGoogleKey() || !session.spaceId) return;
+  gRefreshing = true;
+  try {
+    for (const s of db.shops.filter(x => x.placeId && Date.now() - x.gAt > G_TTL)) {
+      if (gRefreshCount >= G_REFRESH_PER_SESSION || !session.spaceId) break;
+      gRefreshCount++;
+      try {
+        const d = await placeDetails({ id: s.placeId });
+        await fb.updateDoc(fb.doc(shopsCol(), s.id), { gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt });
+      } catch (e) { console.warn('google refresh stopped', e); break; } // 失敗が続いて料金や上限を使わないよう、この起動中は止める
+    }
+  } finally { gRefreshing = false; }
+}
+
 async function geocode(q) {
   const key = getGmKey();
   if (key && !gmAuthFailed) {
@@ -2903,6 +3129,12 @@ $('#shopForm').addEventListener('submit', e => {
     imageHidden: form.imageHidden && !form.image,
     genresFrom: form.genresApplied ? tabelogTop($('#fTabelog').value) || '' : (prev && tabelogTop(prev.tabelog) === tabelogTop($('#fTabelog').value) ? prev.genresFrom : ''),
     infoV: form.ratingFrom && form.ratingFrom === tabelogTop($('#fTabelog').value) ? INFO_V : (prev?.infoV || 0),
+    placeId: form.place?.placeId || '',
+    gRating: form.place?.gRating ?? null,
+    gRatingCount: form.place?.gRatingCount || 0,
+    gHours: form.place?.gHours || null,
+    gStatus: form.place?.gStatus || '',
+    gAt: form.place?.gAt || 0,
     createdAt: prev?.createdAt || Date.now(),
     updatedAt: Date.now(),
   });
@@ -3229,6 +3461,8 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'geocode': runGeocode(); break;
+    case 'pick-place': pickPlace(+a.dataset.i); break;
+    case 'unlink-place': form.place = null; renderPlaceField(); toast('Google との連携を外しました（保存すると反映されます）'); break;
     case 'remove-image': form.image = ''; form.imageFrom = tabelogTop($('#fTabelog').value) || ''; form.imageHidden = true; form.imageState = ''; renderImagePreview(); break;
     case 'emo-search': {
       const v = normJa(ui.q.trim()) === normJa(a.dataset.val) ? '' : a.dataset.val; // もう一度押すと解除
@@ -3257,6 +3491,12 @@ document.addEventListener('click', async e => {
 });
 
 window.addEventListener('resize', () => { if (ui.tab === 'map') MapView.resize(); });
+// 「営業中／営業時間外」の表示を最新に保つ（5分ごと。入力中・選択中は避ける）
+setInterval(() => {
+  if ($('#app').hidden || document.querySelector('dialog[open]') || ui.selecting) return;
+  if (ui.tab === 'list') renderList();
+  else if (ui.tab === 'map') renderMapCard();
+}, 5 * 60 * 1000);
 function toggleSelect(id) {
   ui.selected.has(id) ? ui.selected.delete(id) : ui.selected.add(id);
   const card = document.querySelector(`[data-select-id="${CSS.escape(id)}"]`);
