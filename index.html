@@ -48,10 +48,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <!-- 食べログの情報・画像の取得先へ先に接続しておく（初回の待ち時間を短縮） -->
-<link rel="preconnect" href="https://api.microlink.io" crossorigin>
 <link rel="preconnect" href="https://tblg.k-img.com">
-<link rel="preconnect" href="https://r.jina.ai" crossorigin>
-<link rel="dns-prefetch" href="https://api.allorigins.win">
+<link rel="preconnect" href="https://places.googleapis.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400..800&display=swap">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
 <style>
@@ -411,6 +409,11 @@
   .card-img { display: block; margin: -16px -16px 0; aspect-ratio: 16 / 7; overflow: hidden; border-radius: var(--radius) var(--radius) 0 0; background: var(--surface-2); }
   .card-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .card.selectable .card-img { margin: 0; border-radius: 10px; }
+  .card-img { position: relative; }
+  .card-img > a { display: block; width: 100%; height: 100%; }
+  .place-linked img { width: 72px; height: 54px; object-fit: cover; border-radius: 8px; flex-shrink: 0; background: var(--surface); }
+  .photo-by { position: absolute; right: 6px; bottom: 6px; max-width: calc(100% - 12px); font-size: 11px; line-height: 1.4; color: #fff; background: rgba(0, 0, 0, .55); border-radius: 6px; padding: 1px 6px; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .photo-by a { color: inherit; }
   .card.selected .card-img { opacity: .85; }
   .img-preview { display: flex; align-items: center; gap: 12px; margin-top: 10px; font-size: 13.5px; color: var(--muted); }
   .img-preview:empty { display: none; }
@@ -1131,6 +1134,9 @@ function normShop(s) {
     gHours: normHours(s.gHours),                   // { periods: [{ o: {d,h,m}, c: {d,h,m}|null }], text: [曜日ごとの表記] }
     gStatus: String(s.gStatus || ''),              // OPERATIONAL / CLOSED_TEMPORARILY / CLOSED_PERMANENTLY
     gAt: Number(s.gAt) || 0,
+    gPhoto: safeUrl(s.gPhoto || ''),               // Google に投稿された写真（1枚目）
+    gPhotoBy: String(s.gPhotoBy || '').slice(0, 100), // 写真の撮影者名（Google の規約で表示が必要）
+    gPhotoByUri: safeUrl(s.gPhotoByUri || ''),
     createdAt: Number(s.createdAt) || now,
     updatedAt: Number(s.updatedAt) || now,
   };
@@ -1865,6 +1871,28 @@ function hoursStatus(s, now = new Date()) {
   const when = days === 0 ? '本日' : days === 1 ? '明日' : `${'日月火水木金土'[next.p.o.d]}曜`;
   return { cls: 'shut', text: `営業時間外・${when} ${hm(next.p.o)}から` };
 }
+// Google の写真（1枚目）の表示用URLと撮影者
+function googlePhoto(photos) {
+  const p = photos?.[0];
+  if (!p) return { gPhoto: '', gPhotoBy: '', gPhotoByUri: '' };
+  let url = '';
+  try { url = p.getURI ? p.getURI({ maxWidth: 800 }) : (p.getUrl ? p.getUrl({ maxWidth: 800 }) : ''); } catch (e) { console.warn(e); }
+  const a = p.authorAttributions?.[0] || {};
+  return { gPhoto: safeUrl(url), gPhotoBy: a.displayName || '', gPhotoByUri: safeUrl(a.uri || '') };
+}
+// カードの写真：Google の写真があればそれ（撮影者名を表示）、なければ取得済みの食べログの画像
+function cardImageHTML(s, { plain = false } = {}) {
+  if (s.gPhoto) {
+    const by = s.gPhotoBy ? `<span class="photo-by">写真: ${s.gPhotoByUri && !plain ? `<a href="${esc(s.gPhotoByUri)}" target="_blank" rel="noopener noreferrer">${esc(s.gPhotoBy)}</a>` : esc(s.gPhotoBy)}（Google）</span>` : '';
+    const img = `<img class="shop-img" src="${esc(s.gPhoto)}" alt="" loading="lazy" decoding="async">`; // Google の写真はキーのサイト制限のため参照元を送る
+    return plain ? `<div class="card-img">${img}${by}</div>`
+      : `<div class="card-img"><a href="${esc(gmapHref(s))}" target="_blank" rel="noopener noreferrer" aria-label="${esc(s.name)}を Google マップで開く">${img}</a>${by}</div>`;
+  }
+  if (!s.image) return '';
+  const img = `<img class="shop-img" src="${esc(s.image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
+  return plain ? `<div class="card-img">${img}</div>`
+    : `<a class="card-img" href="${esc(s.tabelog || s.image)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(s.name)}を食べログで開く">${img}</a>`;
+}
 function googleRatingHTML(s) {
   if (!s.placeId || s.gRating == null) return '';
   const r = s.gRating.toFixed(1);
@@ -1891,7 +1919,7 @@ function selectCardHTML(s) {
   const tags = [...s.genres, ...s.moods].map((t, i) => `<span class="tag ${i < s.genres.length ? 'genre' : 'mood'}">${esc(t)}</span>`).join('');
   return `<article class="card selectable${on ? ' selected' : ''}" data-select-id="${esc(s.id)}" role="checkbox" aria-checked="${on}" tabindex="0">
     <span class="check-ind" aria-hidden="true"></span>
-    ${s.image ? `<div class="card-img"><img class="shop-img" src="${esc(s.image)}" alt="" loading="lazy" referrerpolicy="no-referrer"></div>` : ''}
+    ${cardImageHTML(s, { plain: true })}
     <div><h3>${esc(s.name)}</h3>${ratingHTML(s)}${googleRatingHTML(s)}<div class="area">${esc(s.area || NO_AREA)}${s.visited ? '・行った' : ''}</div></div>
     ${tags ? `<div class="tags">${tags}</div>` : ''}
     ${emotionsHTML(s)}
@@ -1911,7 +1939,7 @@ function cardHTML(s, opts = {}) {
   ].join('');
   const by = memberName(s.addedBy);
   return `<article class="card${s.visited ? ' visited' : ''}">
-    ${s.image ? `<a class="card-img" href="${esc(s.tabelog || s.image)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(s.name)}を食べログで開く"><img class="shop-img" src="${esc(s.image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></a>` : ''}
+    ${cardImageHTML(s)}
     <div class="card-head">
       <div>
         <h3><button type="button" class="name-btn" data-edit="${esc(s.id)}" aria-label="${esc(s.name)}を編集">${esc(s.name)}<svg class="i pen" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button></h3>
@@ -2416,7 +2444,7 @@ function renderPlaceField() {
     : '設定（右上の歯車）で Google Maps の APIキーを入れると、店名で探して登録できます。';
   const pl = form.place;
   $('#placeLinked').hidden = !pl;
-  $('#placeLinked').innerHTML = pl ? `<div class="grow"><b>Google と連携中</b>${pl.gRating != null ? `<span class="rating"><span class="stars" style="--p:${(pl.gRating / 5 * 100).toFixed(1)}%" aria-hidden="true">★★★★★</span><b>${pl.gRating.toFixed(1)}</b><span class="src">Google（${(pl.gRatingCount || 0).toLocaleString()}件）</span></span>` : ''}${(() => { const st = hoursStatus(pl); return st ? `<span class="hours ${st.cls}">${esc(st.text)}</span>` : ''; })()}</div>
+  $('#placeLinked').innerHTML = pl ? `${pl.gPhoto ? `<img src="${esc(pl.gPhoto)}" alt="">` : ''}<div class="grow"><b>Google と連携中</b>${pl.gRating != null ? `<span class="rating"><span class="stars" style="--p:${(pl.gRating / 5 * 100).toFixed(1)}%" aria-hidden="true">★★★★★</span><b>${pl.gRating.toFixed(1)}</b><span class="src">Google（${(pl.gRatingCount || 0).toLocaleString()}件）</span></span>` : ''}${(() => { const st = hoursStatus(pl); return st ? `<span class="hours ${st.cls}">${esc(st.text)}</span>` : ''; })()}</div>
     <button type="button" class="btn sm" data-action="unlink-place">連携を外す</button>` : '';
 }
 $('#placeQuery').addEventListener('input', () => {
@@ -2460,7 +2488,10 @@ async function pickPlace(i) {
   if (!$('#fGmap').value.trim() && d.gmap) $('#fGmap').value = d.gmap;
   if (d.lat != null && d.lng != null) { $('#fCoords').value = fmtPos(d); form.posAuto = false; setCoordHint(`Google の位置を設定しました：${d.address}`, 'ok'); }
   syncGeoQuery();
-  form.place = { placeId: d.placeId, gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt };
+  form.place = { placeId: d.placeId, gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt, gPhoto: d.gPhoto, gPhotoBy: d.gPhotoBy, gPhotoByUri: d.gPhotoByUri };
+  // Google の種類からジャンルを自動で選ぶ（手動で選んだジャンルはそのまま）
+  const cats = googleCategories(d);
+  if (cats.length) { applyTabelogGenres(cats, 'Google の種類'); form.genresApplied = 'g:' + d.placeId; }
   renderPlaceField();
   toast(`「${d.name}」の情報を入れました`);
 }
@@ -2492,7 +2523,7 @@ function openShopForm(id = null) {
   form.imageState = '';
   renderImagePreview();
   // 食べログのリンクはあるのに画像がまだ無いお店は、編集を開いたときに取得する
-  if (s?.tabelog && tabelogTop(s.tabelog) && (tabelogTop(s.tabelog) !== s.imageFrom || ratingStale(s))) fetchFormImage();
+  if (TABELOG_AUTO_FETCH && s?.tabelog && tabelogTop(s.tabelog) && (tabelogTop(s.tabelog) !== s.imageFrom || ratingStale(s))) fetchFormImage();
   $('#fCoords').value = s && hasPos(s) ? fmtPos(s) : '';
   $('#fMemo').value = s?.memo || '';
   $('#fVisited').checked = !!s?.visited;
@@ -2870,7 +2901,7 @@ function clearTabelogForm() {
   renderImagePreview();
 }
 // 食べログのカテゴリをジャンルに反映（前のリンクで自動選択した分は外して入れ替える。手動で選んだジャンルはそのまま）
-function applyTabelogGenres(cats) {
+function applyTabelogGenres(cats, source = '食べログのカテゴリ') {
   const picks = mapTabelogGenres(cats);
   for (const g of form.autoGenres) form.genres.delete(g);
   picks.forEach(g => form.genres.add(g));
@@ -2879,7 +2910,7 @@ function applyTabelogGenres(cats) {
   renderFormChips();
   const note = $('#genreAutoNote');
   note.hidden = !picks.length;
-  note.textContent = picks.length ? `食べログのカテゴリ（${cats.join('、')}）から「${picks.join('」「')}」を選びました。タップで変更できます。` : '';
+  note.textContent = picks.length ? `${source}（${cats.join('、')}）から「${picks.join('」「')}」を選びました。タップで変更できます。` : '';
 }
 let formFetchSeq = 0;
 async function fetchFormImage({ applyGenres = false } = {}) {
@@ -2924,6 +2955,7 @@ $('#fTabelog').addEventListener('input', e => {
   if (top === form.imageFrom && top === form.ratingFrom) return;
   // 貼り付けはすぐに取得、手入力は打ち終わるのを少し待つ
   const pasted = e.inputType === 'insertFromPaste' || e.inputType === 'insertReplacementText' || !e.inputType;
+  if (!TABELOG_AUTO_FETCH) return; // 食べログからの自動取得はやめた（リンクとしてだけ使う）
   imgTimer = setTimeout(() => fetchFormImage({ applyGenres: true }), pasted ? 0 : 400);
 });
 // 食べログのリンクがあるのに画像・評価が未取得（または1週間以上前）のお店を、裏で1件ずつ更新する（相手の画面にも反映）
@@ -2987,7 +3019,11 @@ async function backfillWorker() {
   }
 }
 // 未取得のお店が増えるたびに呼ばれ、最大3件まで並行して取得する
+// 食べログからの自動取得（画像・評価・カテゴリ）は、取得サービスが拒否されることが多いためやめた。
+// 情報は Google の場所（Places API）から取る。取得済みの食べログの評価・画像は表示を続ける
+const TABELOG_AUTO_FETCH = false;
 function backfillImages() {
+  if (!TABELOG_AUTO_FETCH) return;
   if (!session.spaceId || bfStopped) return;
   while (bfWorkers < BF_PARALLEL && nextBackfill()) {
     bfWorkers++;
@@ -3005,7 +3041,31 @@ document.addEventListener('error', e => {
    ========================================================= */
 const G_TTL = 30 * 24 * 60 * 60 * 1000;   // 評価・営業時間の取り直しは30日ごと
 const G_REFRESH_PER_SESSION = 10;          // 1回の起動で取り直すのは最大10件（料金を抑えるため）
-const G_FIELDS = ['id', 'displayName', 'location', 'formattedAddress', 'googleMapsURI', 'addressComponents', 'rating', 'userRatingCount', 'regularOpeningHours', 'businessStatus'];
+const G_FIELDS = ['id', 'displayName', 'location', 'formattedAddress', 'googleMapsURI', 'addressComponents', 'rating', 'userRatingCount', 'regularOpeningHours', 'businessStatus', 'types', 'primaryType', 'primaryTypeDisplayName', 'photos'];
+// Google の「お店の種類」→ このアプリのジャンル
+const G_TYPE_GENRES = {
+  japanese_restaurant: '和食', sushi_restaurant: '寿司', ramen_restaurant: 'ラーメン', yakiniku_restaurant: '焼肉', yakitori_restaurant: '焼き鳥',
+  japanese_izakaya_restaurant: '居酒屋', izakaya_restaurant: '居酒屋', udon_noodle_shop: 'そば・うどん', soba_noodle_shop: 'そば・うどん', noodle_shop: 'そば・うどん',
+  barbecue_restaurant: '焼肉', korean_barbecue_restaurant: '焼肉', korean_restaurant: '韓国料理', chinese_restaurant: '中華', dim_sum_restaurant: '中華',
+  italian_restaurant: 'イタリアン', pizza_restaurant: 'イタリアン', french_restaurant: 'フレンチ', bistro: 'フレンチ',
+  thai_restaurant: 'エスニック', vietnamese_restaurant: 'エスニック', indonesian_restaurant: 'エスニック', asian_restaurant: 'エスニック',
+  indian_restaurant: 'カレー', curry_restaurant: 'カレー', hamburger_restaurant: 'ハンバーガー',
+  cafe: 'カフェ', coffee_shop: 'カフェ', tea_house: 'カフェ', cat_cafe: 'カフェ',
+  dessert_shop: 'スイーツ', dessert_restaurant: 'スイーツ', confectionery: 'スイーツ', ice_cream_shop: 'スイーツ', donut_shop: 'スイーツ', chocolate_shop: 'スイーツ', bakery: 'パン', bagel_shop: 'パン',
+  bar: 'バー', wine_bar: 'バー', pub: 'バー', cocktail_bar: 'バー',
+};
+// Google の種類の表示名（例: 焼肉店、ラーメン屋、日本料理店）と種類から、ジャンルの候補を作る
+function googleCategories(d) {
+  const out = [];
+  const label = String(d.typeLabel || '').trim();
+  if (label) {
+    // 「店」「屋」「レストラン」などを外した形も試す（居酒屋のように元の名前がジャンルにあればそのまま）
+    const bare = label.replace(/(料理店|専門店|レストラン|店|屋)$/, '') || label;
+    out.push(db.genres.includes(label) || GENRE_ALIASES[label] ? label : bare);
+  }
+  for (const t of d.types || []) if (G_TYPE_GENRES[t]) out.push(G_TYPE_GENRES[t]);
+  return uniq(out).filter(c => !['飲食店', 'レストラン', '食料品店', '店舗'].includes(c));
+}
 const hasGoogleKey = () => !!getGmKey() && !gmAuthFailed;
 async function placesLib() {
   if (!hasGoogleKey()) return null;
@@ -3048,6 +3108,8 @@ async function placeDetails({ pred, id }) {
     gRating: place.rating ?? null, gRatingCount: place.userRatingCount ?? 0,
     gHours: h ? normHours({ periods: (h.periods || []).map(p => ({ o: pt(p.open), c: pt(p.close) })), text: h.weekdayDescriptions || [] }) : null,
     gStatus: place.businessStatus || '', gAt: Date.now(),
+    types: place.types || [], typeLabel: place.primaryTypeDisplayName || '',
+    ...googlePhoto(place.photos),
   };
 }
 // 連携済みのお店の評価・営業時間を、30日ごとに取り直す（キーを入れた端末で、1回の起動につき最大10件）
@@ -3056,12 +3118,24 @@ async function refreshGoogleInfo() {
   if (gRefreshing || !hasGoogleKey() || !session.spaceId) return;
   gRefreshing = true;
   try {
-    for (const s of db.shops.filter(x => x.placeId && Date.now() - x.gAt > G_TTL)) {
+    // 30日経ったお店と、Google の種類からまだジャンルを付けていないお店（既存のお店に1回だけ）
+    for (const s of db.shops.filter(x => x.placeId && (Date.now() - x.gAt > G_TTL || x.genresFrom !== 'g:' + x.placeId))) {
       if (gRefreshCount >= G_REFRESH_PER_SESSION || !session.spaceId) break;
       gRefreshCount++;
       try {
         const d = await placeDetails({ id: s.placeId });
-        await fb.updateDoc(fb.doc(shopsCol(), s.id), { gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt });
+        const upd = { gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt, gPhoto: d.gPhoto, gPhotoBy: d.gPhotoBy, gPhotoByUri: d.gPhotoByUri };
+        const cur = db.shops.find(x => x.id === s.id);
+        if (cur && cur.genresFrom !== 'g:' + s.placeId) {
+          upd.genresFrom = 'g:' + s.placeId;
+          const picks = mapTabelogGenres(googleCategories(d)).filter(g => !cur.genres.includes(g));
+          if (picks.length) {
+            upd.genres = fb.arrayUnion(...picks); // 追加だけ（手動で付けたタグは消さない）
+            const add = picks.filter(g => !db.genres.includes(g));
+            if (add.length) { db.genres = [...db.genres, ...add]; writeMasters(); }
+          }
+        }
+        await fb.updateDoc(fb.doc(shopsCol(), s.id), upd);
       } catch (e) { console.warn('google refresh stopped', e); break; } // 失敗が続いて料金や上限を使わないよう、この起動中は止める
     }
   } finally { gRefreshing = false; }
@@ -3127,7 +3201,9 @@ $('#shopForm').addEventListener('submit', e => {
     ratingFrom: $('#fTabelog').value.trim() ? form.ratingFrom : '',
     ratingAt: $('#fTabelog').value.trim() ? form.ratingAt : 0,
     imageHidden: form.imageHidden && !form.image,
-    genresFrom: form.genresApplied ? tabelogTop($('#fTabelog').value) || '' : (prev && tabelogTop(prev.tabelog) === tabelogTop($('#fTabelog').value) ? prev.genresFrom : ''),
+    genresFrom: typeof form.genresApplied === 'string' && form.place && form.genresApplied === 'g:' + form.place.placeId ? form.genresApplied
+      : form.place?.placeId && prev?.genresFrom === 'g:' + form.place.placeId ? prev.genresFrom
+      : form.genresApplied === true ? tabelogTop($('#fTabelog').value) || '' : (prev && tabelogTop(prev.tabelog) === tabelogTop($('#fTabelog').value) ? prev.genresFrom : ''),
     infoV: form.ratingFrom && form.ratingFrom === tabelogTop($('#fTabelog').value) ? INFO_V : (prev?.infoV || 0),
     placeId: form.place?.placeId || '',
     gRating: form.place?.gRating ?? null,
@@ -3135,6 +3211,9 @@ $('#shopForm').addEventListener('submit', e => {
     gHours: form.place?.gHours || null,
     gStatus: form.place?.gStatus || '',
     gAt: form.place?.gAt || 0,
+    gPhoto: form.place?.gPhoto || '',
+    gPhotoBy: form.place?.gPhotoBy || '',
+    gPhotoByUri: form.place?.gPhotoByUri || '',
     createdAt: prev?.createdAt || Date.now(),
     updatedAt: Date.now(),
   });
