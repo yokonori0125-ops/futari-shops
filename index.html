@@ -1884,7 +1884,7 @@ function googlePhoto(photos) {
 function cardImageHTML(s, { plain = false } = {}) {
   if (s.gPhoto) {
     const by = s.gPhotoBy ? `<span class="photo-by">写真: ${s.gPhotoByUri && !plain ? `<a href="${esc(s.gPhotoByUri)}" target="_blank" rel="noopener noreferrer">${esc(s.gPhotoBy)}</a>` : esc(s.gPhotoBy)}（Google）</span>` : '';
-    const img = `<img class="shop-img" src="${esc(s.gPhoto)}" alt="" loading="lazy" decoding="async">`; // Google の写真はキーのサイト制限のため参照元を送る
+    const img = `<img class="shop-img" src="${esc(s.gPhoto)}" alt="" loading="lazy" decoding="async" data-gphoto-for="${esc(s.id)}">`; // Google の写真はキーのサイト制限のため参照元を送る
     return plain ? `<div class="card-img">${img}${by}</div>`
       : `<div class="card-img"><a href="${esc(gmapHref(s))}" target="_blank" rel="noopener noreferrer" aria-label="${esc(s.name)}を Google マップで開く">${img}</a>${by}</div>`;
   }
@@ -3031,9 +3031,34 @@ function backfillImages() {
   }
 }
 // 画像が読み込めなかった（削除・リンク切れ）ときは枠ごと隠す
+// Google の写真が読み込めなかったとき（写真の参照情報の期限切れなど）は、そのお店だけ取り直す
 document.addEventListener('error', e => {
-  if (e.target instanceof HTMLImageElement && e.target.classList.contains('shop-img')) e.target.closest('.card-img')?.remove();
+  if (!(e.target instanceof HTMLImageElement) || !e.target.classList.contains('shop-img')) return;
+  const shopId = e.target.dataset.gphotoFor;
+  e.target.closest('.card-img')?.remove();
+  if (shopId) retryGooglePhoto(shopId);
 }, true);
+const PHOTO_RETRY_PER_SESSION = 5;
+const photoRetried = new Set(); // 同じお店は1回の起動で1回まで（取り直しても読めないときに問い合わせを繰り返さない）
+async function retryGooglePhoto(shopId) {
+  if (photoRetried.has(shopId) || photoRetried.size >= PHOTO_RETRY_PER_SESSION || !hasGoogleKey() || !session.spaceId || !navigator.onLine) return;
+  const s = db.shops.find(x => x.id === shopId);
+  if (!s?.placeId) return;
+  photoRetried.add(shopId);
+  try {
+    const d = await placeDetails({ id: s.placeId });
+    if (d.gPhoto === s.gPhoto) {
+      // 取り直しても同じURLで読めない：開くたびに問い合わせが続かないよう、写真をいったん外す（30日ごとの取り直しで再び試す）
+      if (navigator.onLine) await fb.updateDoc(fb.doc(shopsCol(), s.id), { gPhoto: '', gPhotoBy: '', gPhotoByUri: '' });
+      return;
+    }
+    // 保存すると一覧が描き直され、新しい写真が表示される（ほかのメンバーの画面にも反映）
+    await fb.updateDoc(fb.doc(shopsCol(), s.id), {
+      gPhoto: d.gPhoto, gPhotoBy: d.gPhotoBy, gPhotoByUri: d.gPhotoByUri,
+      gRating: d.gRating, gRatingCount: d.gRatingCount, gHours: d.gHours, gStatus: d.gStatus, gAt: d.gAt,
+    });
+  } catch (err) { console.warn('photo retry failed', err); }
+}
 
 /* =========================================================
    Google の場所（Places API (New)）：店名で探して登録・評価と営業時間の取得
